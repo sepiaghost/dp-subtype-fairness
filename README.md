@@ -57,10 +57,29 @@ HER2 recall at epsilon = 8: 0.27 (clip 0.5), 0.28 (clip 1), 0.32 (clip 2). At ep
 | 0.5 | 0.00 -> 1.00 | 0.04 -> 0.01 | 0.66 -> 0.13 | 0.99 -> 1.00 |
 
 - At epsilon = 2 to 8 the correction recovers most of the lost HER2 recall and does not cost overall accuracy.
-- At epsilon <= 1 it overcorrects. At epsilon = 0.5 overall accuracy drops to 0.13, because the model predicts HER2 for almost everything. The high HER2 recall at those levels is not a real recovery. A likely cause is that the model's outputs carry very little signal at that noise level, but I have not tested that explanation.
+- At epsilon <= 1 it overcorrects. At epsilon = 0.5 overall accuracy drops to 0.13, because the model predicts HER2 for almost everything. The high HER2 recall at those levels is not a real recovery. A likely cause is that the model's outputs carry very little signal at that noise level; the diagnostics in section 4 partly support this.
 - LumB barely recovers, and it becomes the worst-performing subtype. LumB and LumA overlap in expression, so this looks like more than a class-frequency problem.
 
 Prior correction is a standard idea from the long-tail classification literature. This project applies it under DP and measures where it holds. It is not a new method.
+
+### 4. Without privacy, the smaller subtypes leak the most membership information
+
+`mia_by_subtype.py` runs a loss-threshold membership inference attack (Yeom et al., 2018) on the same models. A sample's score is its negative cross-entropy loss; training samples are members and held-out test samples of the same subtype are non-members. The table shows attack AUC per subtype (0.5 means the attacker cannot tell members from non-members), mean and 95% interval across the 10 splits.
+
+| epsilon | All | HER2 | LumB | LumA | Basal |
+|---|---|---|---|---|---|
+| non-private | 0.59 ± 0.01 | 0.71 ± 0.03 | 0.77 ± 0.03 | 0.57 ± 0.02 | 0.50 ± 0.04 |
+| 8 | 0.52 ± 0.01 | 0.58 ± 0.04 | 0.56 ± 0.03 | 0.52 ± 0.02 | 0.51 ± 0.04 |
+| 4 | 0.51 ± 0.01 | 0.57 ± 0.05 | 0.55 ± 0.03 | 0.52 ± 0.02 | 0.51 ± 0.04 |
+| 2 | 0.51 ± 0.01 | 0.56 ± 0.05 | 0.54 ± 0.03 | 0.52 ± 0.01 | 0.51 ± 0.04 |
+| 1 | 0.51 ± 0.01 | 0.54 ± 0.04 | 0.54 ± 0.03 | 0.52 ± 0.01 | 0.51 ± 0.04 |
+| 0.5 | 0.51 ± 0.01 | 0.52 ± 0.05 | 0.53 ± 0.02 | 0.52 ± 0.02 | 0.51 ± 0.03 |
+
+- Without privacy, the overall AUC of 0.59 hides most of the leakage: LumB (0.77) and HER2 (0.71) are far more exposed than LumA (0.57) and Basal (0.50). The subtypes that are hardest to classify are also the easiest to attack.
+- DP-SGD cuts that exposure sharply. At epsilon = 8, HER2 drops to 0.58 and LumB to 0.56, and the attack is near chance overall.
+- So the same small subtypes pay twice: they are the most exposed without privacy, and they lose the most accuracy with it (section 1).
+
+Output diagnostics from the same run (test split, mean over splits) show the outputs flattening as privacy gets stricter: mean maximum softmax probability falls from 0.96 without privacy to 0.85 at epsilon = 8 and 0.41 at epsilon = 0.5 (0.25 would be uniform over four classes), and mean output entropy rises from 0.10 to 1.30 (ln 4 = 1.39 is uniform). At epsilon = 0.5 the prior-adjusted rule predicts HER2 for 95% of test samples. This partly supports the explanation for why the correction breaks at strict privacy (section 3 and THEORY.md section 4): the outputs move toward uniform and the adjusted rule sends almost everything to HER2, as predicted, but on average they are not as close to uniform as the THEORY.md argument assumes (within about 0.09 of uniform). See `mia_by_subtype/diagnostics_summary.csv`.
 
 ## Limitations
 
@@ -68,6 +87,7 @@ Prior correction is a standard idea from the long-tail classification literature
 - **Overlapping splits.** The 10 splits are random resamples of the same 821 samples, so confidence intervals reflect variability across splits and understate the true uncertainty.
 - **Small classes.** A test split holds about 17 HER2 samples, so per-split HER2 recall moves in steps of about 6 points.
 - **Label circularity.** The PAM50 calls were derived from RNA-seq expression, so predicting them from expression is partly circular. This is a study of how privacy affects a classifier, not a clinical result.
+- **One simple attack.** The loss-threshold attack is a weak baseline. A low AUC under DP does not show that a stronger attack (for example a likelihood-ratio attack with shadow models) would also fail. The member set is about three times larger than the non-member set; AUC does not depend on set sizes, but the HER2 non-member set is only about 17 samples per split.
 - **One dataset, one architecture, one task.** Nothing here shows the pattern generalizes.
 
 ## Reproduce
@@ -78,6 +98,7 @@ python dp_subtype_fairness.py --dry-run                    # pipeline check on f
 python -W ignore dp_subtype_fairness.py                    # main experiment
 python -W ignore dp_subtype_fairness.py --clips 0.5 1 2 --out clip_sweep
 python -W ignore dp_subtype_fairness.py --out mitigation   # includes the prior correction
+python -W ignore mia_by_subtype.py                         # membership inference + output diagnostics
 ```
 
 Each run writes `results.csv` (every run), `summary.csv` (means and 95% intervals across splits) and recall-by-subtype figures. The data download is automatic and cached in `data/`.
@@ -85,8 +106,12 @@ Each run writes `results.csv` (every run), `summary.csv` (means and 95% interval
 ## Files
 
 - `dp_subtype_fairness.py` is the full experiment.
-- `results/`, `clip_sweep/` and `mitigation/` hold the outputs behind the tables above.
+- `mia_by_subtype.py` is the membership inference attack and output diagnostics.
+- `results/`, `clip_sweep/`, `mitigation/` and `mia_by_subtype/` hold the outputs behind the tables above.
+- `THEORY.md` gives the reasoning behind the results, marking which parts are heuristic and which are exact.
 
 ## Reference
 
 Bagdasaryan, E., Poursaeed, O., Shmatikov, V. (2019). Differential Privacy Has Disparate Impact on Model Accuracy. NeurIPS.
+
+Yeom, S., Giacomelli, I., Fredrikson, M., Jha, S. (2018). Privacy Risk in Machine Learning: Analyzing the Connection to Overfitting. IEEE CSF.
